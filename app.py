@@ -39,12 +39,44 @@ if not st.session_state.authenticated:
             st.error("Invalid passcode.")
     st.stop()
 
-# --- Macro Indicators & Sector Universe ---
-MACRO_INDICATORS = [
-    {"Label": "US Dollar (DXY)", "Ticker": "DX-Y.NYB", "low": 0.25, "high": 0.65, "fmt": "{:.2f}"},
-    {"Label": "US 10Y Yield", "Ticker": "^TNX", "low": 1.00, "high": 2.50, "fmt": "{:.2f}%"},
-    {"Label": "Crude Oil (WTI)", "Ticker": "CL=F", "low": 1.00, "high": 2.50, "fmt": "{:.2f}"},
-    {"Label": "VIX Volatility", "Ticker": "^VIX", "low": 3.00, "high": 8.00, "fmt": "{:.2f}"},
+# --- Playbook Macro Anchors (Level-Based Regime Boundaries) ---
+MACRO_ANCHORS = [
+    {
+        "Label": "US Dollar (DXY)",
+        "Ticker": "DX-Y.NYB",
+        "low_max": 100.0,
+        "high_min": 105.0,
+        "pivot": "103.5",
+        "band_text": "Low <100.0 | Neutral 100.0–104.0 | High >105.0",
+        "fmt": "{:.2f}",
+    },
+    {
+        "Label": "US 10Y Yield",
+        "Ticker": "^TNX",
+        "low_max": 3.75,
+        "high_min": 4.30,
+        "pivot": "4.25%",
+        "band_text": "Low <3.75% | Neutral 3.75–4.25% | High >4.30%",
+        "fmt": "{:.2f}%",
+    },
+    {
+        "Label": "Crude Oil (WTI)",
+        "Ticker": "CL=F",
+        "low_max": 65.0,
+        "high_min": 80.0,
+        "pivot": "$80.00",
+        "band_text": "Low <$65 | Neutral $65–$80 | High >$80",
+        "fmt": "${:.2f}",
+    },
+    {
+        "Label": "VIX Volatility",
+        "Ticker": "^VIX",
+        "low_max": 12.0,
+        "high_min": 22.0,
+        "pivot": "18.0–20.0",
+        "band_text": "Low <12.0 | Neutral 12.0–18.0 | High >22.0",
+        "fmt": "{:.2f}",
+    },
 ]
 
 CATEGORIES = {
@@ -88,7 +120,7 @@ DEFAULT_SECTOR_RULES = {
 }
 
 
-def classify_regime(abs_pct: float, low_cut: float, high_cut: float) -> str:
+def classify_pct_regime(abs_pct: float, low_cut: float, high_cut: float) -> str:
     if pd.isna(abs_pct):
         return "N/A"
     if abs_pct < low_cut:
@@ -96,6 +128,16 @@ def classify_regime(abs_pct: float, low_cut: float, high_cut: float) -> str:
     if abs_pct <= high_cut:
         return "NEUTRAL"
     return "HIGH"
+
+
+def classify_level_regime(val: float, low_max: float, high_min: float) -> str:
+    if val is None or pd.isna(val):
+        return "N/A"
+    if val < low_max:
+        return "LOW"
+    if val > high_min:
+        return "HIGH"
+    return "NEUTRAL"
 
 
 def regime_badge(regime: str) -> str:
@@ -193,14 +235,14 @@ with st.sidebar:
         st.rerun()
 
 # --- Collect All Tickers & Fetch Snapshot ---
-macro_tickers = [m["Ticker"] for m in MACRO_INDICATORS]
+anchor_tickers = [a["Ticker"] for a in MACRO_ANCHORS]
 sector_rows = []
 for category, items in CATEGORIES.items():
     for name, ticker in items.items():
         sector_rows.append({"Category": category, "Asset": name, "Ticker": ticker})
 
 universe_df = pd.DataFrame(sector_rows)
-all_tickers = tuple(dict.fromkeys(macro_tickers + universe_df["Ticker"].tolist()))
+all_tickers = tuple(dict.fromkeys(anchor_tickers + universe_df["Ticker"].tolist()))
 snapshot_df = load_market_snapshot(all_tickers)
 snap_lookup = snapshot_df.set_index("Ticker").to_dict("index")
 
@@ -210,7 +252,7 @@ df["Rule of Thumb"] = df["Category"].apply(
     lambda c: f"Low <{sector_rules[c]['low']:.2f}% | High >{sector_rules[c]['high']:.2f}%"
 )
 df["Regime"] = df.apply(
-    lambda r: classify_regime(
+    lambda r: classify_pct_regime(
         r["Abs Change %"],
         sector_rules[r["Category"]]["low"],
         sector_rules[r["Category"]]["high"],
@@ -218,41 +260,43 @@ df["Regime"] = df.apply(
     axis=1,
 )
 
-# --- Top Macro Indicators Strip ---
+# --- Header & Playbook Macro Strip ---
 st.title("Macro & Commodity Monitoring Engine")
-st.subheader("Macro Indicators")
+st.subheader("Macro Indicators (Playbook Boundaries)")
 
-macro_cols = st.columns(4)
-macro_regimes = []
-for col, item in zip(macro_cols, MACRO_INDICATORS):
-    data = snap_lookup.get(item["Ticker"], {})
+anchor_cols = st.columns(4)
+anchor_regimes = []
+for col, anchor in zip(anchor_cols, MACRO_ANCHORS):
+    data = snap_lookup.get(anchor["Ticker"], {})
     last_val = data.get("Last")
     pct_val = data.get("Change %")
-    abs_pct = abs(float(pct_val)) if pct_val is not None and pd.notna(pct_val) else float("nan")
-    reg = classify_regime(abs_pct, item["low"], item["high"])
-    macro_regimes.append(reg)
+    reg = classify_level_regime(
+        float(last_val) if last_val is not None and pd.notna(last_val) else None,
+        anchor["low_max"],
+        anchor["high_min"],
+    )
+    anchor_regimes.append(reg)
 
-    val_str = item["fmt"].format(last_val) if last_val is not None and pd.notna(last_val) else "—"
+    val_str = anchor["fmt"].format(last_val) if last_val is not None and pd.notna(last_val) else "—"
     pct_str = f"{pct_val:+.2f}%" if pct_val is not None and pd.notna(pct_val) else "—"
-    band_str = f"Low <{item['low']:.2f}% | High >{item['high']:.2f}%"
 
     with col:
         st.container(border=True).markdown(
             f"<div style='display:flex;justify-content:space-between;align-items:center;'>"
-            f"<strong>{item['Label']}</strong>{regime_badge(reg)}</div>"
+            f"<strong>{anchor['Label']}</strong>{regime_badge(reg)}</div>"
             f"<div style='font-size:24px;font-weight:700;margin:6px 0 2px 0;'>{val_str}</div>"
-            f"<div style='font-size:13px;'>Move: <strong>{pct_str}</strong></div>"
-            f"<div style='font-size:11px;opacity:0.75;margin-top:4px;'>{band_str}</div>",
+            f"<div style='font-size:13px;'>Move: <strong>{pct_str}</strong> &nbsp;|&nbsp; Pivot: <code>{anchor['pivot']}</code></div>"
+            f"<div style='font-size:11px;opacity:0.75;margin-top:4px;'>{anchor['band_text']}</div>",
             unsafe_allow_html=True,
         )
 
-# --- Overall Regime & Sector Summary ---
+# --- Overall Macro Regime & Sector Summary ---
 sector_summary = []
 for sector in CATEGORIES.keys():
     sub = df[df["Category"] == sector]
     avg_abs = float(sub["Abs Change %"].mean()) if sub["Abs Change %"].notna().any() else 0.0
     net_avg = float(sub["Change %"].mean()) if sub["Change %"].notna().any() else 0.0
-    reg = classify_regime(avg_abs, sector_rules[sector]["low"], sector_rules[sector]["high"])
+    reg = classify_pct_regime(avg_abs, sector_rules[sector]["low"], sector_rules[sector]["high"])
     sector_summary.append(
         {
             "Sector": sector,
@@ -323,4 +367,4 @@ for tab, label in zip(tabs, ["All Markets", "Energy", "Metals", "Agriculture", "
             view_df[["Category", "Asset", "Ticker", "Last", "Prev Close", "Change", "Change %", "Regime", "Rule of Thumb"]],
             use_container_width=True,
             hide_index=True,
-        )  
+        )
