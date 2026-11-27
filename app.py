@@ -155,6 +155,36 @@ def regime_badge(regime: str) -> str:
     )
 
 
+def style_regime_cell(val: str) -> str:
+    palette = {
+        "LOW": "background-color: #14532d; color: #86efac; font-weight: 700;",
+        "NEUTRAL": "background-color: #713f12; color: #fde047; font-weight: 700;",
+        "HIGH": "background-color: #7f1d1d; color: #fca5a5; font-weight: 700;",
+    }
+    return palette.get(str(val), "color: #d1d5db;")
+
+
+def style_change_cell(val) -> str:
+    if val is None or pd.isna(val):
+        return ""
+    num = float(val)
+    if num > 0:
+        return "color: #4ade80; font-weight: 600;"
+    if num < 0:
+        return "color: #f87171; font-weight: 600;"
+    return "color: #d1d5db;"
+
+
+def render_styled_table(table_df: pd.DataFrame) -> None:
+    styler = table_df.style
+    if "Regime" in table_df.columns:
+        styler = styler.map(style_regime_cell, subset=["Regime"])
+    change_cols = [c for c in ["Change", "Change %"] if c in table_df.columns]
+    if change_cols:
+        styler = styler.map(style_change_cell, subset=change_cols)
+    st.dataframe(styler, use_container_width=True, hide_index=True)
+
+
 @st.cache_data(ttl=300)
 def load_market_snapshot(tickers: tuple[str, ...]) -> pd.DataFrame:
     rows = []
@@ -279,13 +309,14 @@ for col, anchor in zip(anchor_cols, MACRO_ANCHORS):
 
     val_str = anchor["fmt"].format(last_val) if last_val is not None and pd.notna(last_val) else "—"
     pct_str = f"{pct_val:+.2f}%" if pct_val is not None and pd.notna(pct_val) else "—"
+    move_color = "#4ade80" if pct_val is not None and pd.notna(pct_val) and pct_val > 0 else ("#f87171" if pct_val is not None and pd.notna(pct_val) and pct_val < 0 else "inherit")
 
     with col:
         st.container(border=True).markdown(
             f"<div style='display:flex;justify-content:space-between;align-items:center;'>"
             f"<strong>{anchor['Label']}</strong>{regime_badge(reg)}</div>"
             f"<div style='font-size:24px;font-weight:700;margin:6px 0 2px 0;'>{val_str}</div>"
-            f"<div style='font-size:13px;'>Move: <strong>{pct_str}</strong> &nbsp;|&nbsp; Pivot: <code>{anchor['pivot']}</code></div>"
+            f"<div style='font-size:13px;'>Move: <strong style='color:{move_color};'>{pct_str}</strong> &nbsp;|&nbsp; Pivot: <code>{anchor['pivot']}</code></div>"
             f"<div style='font-size:11px;opacity:0.75;margin-top:4px;'>{anchor['band_text']}</div>",
             unsafe_allow_html=True,
         )
@@ -335,11 +366,12 @@ m4.metric("High-Regime Assets", f"{high_asset_count} / {len(df)}")
 st.subheader("Sector Movement & Regime Rule of Thumb")
 c1, c2, c3, c4 = st.columns(4)
 for col, row in zip([c1, c2, c3, c4], sector_summary):
+    net_col = "#4ade80" if row["Net Bias %"] > 0 else ("#f87171" if row["Net Bias %"] < 0 else "inherit")
     with col:
         st.container(border=True).markdown(
             f"<div style='display:flex;justify-content:space-between;align-items:center;'>"
             f"<strong>{row['Sector']}</strong>{regime_badge(row['Regime'])}</div>"
-            f"<div style='margin-top:6px;'>Avg |Move|: <strong>{row['Avg |Move| %']:.2f}%</strong> (Net: <code>{row['Net Bias %']:+.2f}%</code>)</div>"
+            f"<div style='margin-top:6px;'>Avg |Move|: <strong>{row['Avg |Move| %']:.2f}%</strong> (Net: <code style='color:{net_col};'>{row['Net Bias %']:+.2f}%</code>)</div>"
             f"<div style='font-size:12px;opacity:0.75;margin-top:4px;'>{row['Rule']}</div>",
             unsafe_allow_html=True,
         )
@@ -350,10 +382,8 @@ st.divider()
 high_df = df[df["Regime"] == "HIGH"]
 if not high_df.empty:
     st.subheader("High-Regime Movers (Exceeding Sector Rule of Thumb)")
-    st.dataframe(
-        high_df[["Category", "Asset", "Ticker", "Last", "Change", "Change %", "Regime", "Rule of Thumb"]],
-        use_container_width=True,
-        hide_index=True,
+    render_styled_table(
+        high_df[["Category", "Asset", "Ticker", "Last", "Change", "Change %", "Regime", "Rule of Thumb"]]
     )
 
 tabs = st.tabs(["All Markets", "Energy", "Metals", "Agriculture", "Currencies"])
@@ -363,8 +393,6 @@ for tab, label in zip(tabs, ["All Markets", "Energy", "Metals", "Agriculture", "
         view_df = df if label == "All Markets" else df[df["Category"] == label]
         if only_high:
             view_df = view_df[view_df["Regime"] == "HIGH"]
-        st.dataframe(
-            view_df[["Category", "Asset", "Ticker", "Last", "Prev Close", "Change", "Change %", "Regime", "Rule of Thumb"]],
-            use_container_width=True,
-            hide_index=True,
+        render_styled_table(
+            view_df[["Category", "Asset", "Ticker", "Last", "Prev Close", "Change", "Change %", "Regime", "Rule of Thumb"]]
         )
