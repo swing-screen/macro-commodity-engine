@@ -32,7 +32,7 @@ if not st.session_state.authenticated:
     st.caption("Enter your passcode to access the Macro & Commodity Monitoring Engine.")
     entered_code = st.text_input("Passcode", type="password")
     if st.button("Unlock", type="primary"):
-        if entered_code == expected_passcodecode:
+        if entered_code == expected_passcode:
             st.session_state.authenticated = True
             st.rerun()
         else:
