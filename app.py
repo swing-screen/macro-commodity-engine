@@ -39,7 +39,7 @@ if not st.session_state.authenticated:
             st.error("Invalid passcode.")
     st.stop()
 
-# --- Asset Universe ---
+# --- Asset Universe & Default Sector Rules of Thumb (Low / High |Change %|) ---
 CATEGORIES = {
     "Energy": {
         "WTI Crude Oil": "CL=F",
@@ -72,6 +72,23 @@ CATEGORIES = {
         "USD/VND": "VND=X",
     },
 }
+
+DEFAULT_SECTOR_RULES = {
+    "Energy": {"low": 1.00, "high": 2.50},
+    "Metals": {"low": 0.75, "high": 1.75},
+    "Agriculture": {"low": 0.75, "high": 1.50},
+    "Currencies": {"low": 0.30, "high": 0.75},
+}
+
+
+def classify_regime(abs_pct: float, low_cut: float, high_cut: float) -> str:
+    if pd.isna(abs_pct):
+        return "N/A"
+    if abs_pct < low_cut:
+        return "🟢 LOW"
+    if abs_pct <= high_cut:
+        return "🟡 NEUTRAL"
+    return "🔴 HIGH"
 
 
 @st.cache_data(ttl=300)
@@ -119,19 +136,33 @@ def load_market_snapshot(tickers: tuple[str, ...]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-# --- Header & Controls ---
-st.title("Macro & Commodity Monitoring Engine")
-
+# --- Sidebar Parameters ---
 with st.sidebar:
-    st.header("Alert & Filter Settings")
-    alert_threshold = st.slider(
-        "Alert Threshold (|Change %|)",
-        min_value=0.25,
-        max_value=10.0,
-        value=1.50,
-        step=0.25,
-    )
-    only_alerts = st.toggle("Show only triggered alerts", value=False)
+    st.header("Macro Regime Parameters")
+    st.caption("Rule-of-Thumb |Change %| bands per sector (Low / High):")
+    sector_rules = {}
+    for sector, defaults in DEFAULT_SECTOR_RULES.items():
+        with st.expander(f"{sector} Bands", expanded=False):
+            low_val = st.number_input(
+                f"{sector} Low Cutoff (%)",
+                min_value=0.05,
+                max_value=10.0,
+                value=defaults["low"],
+                step=0.05,
+                key=f"{sector}_low",
+            )
+            high_val = st.number_input(
+                f"{sector} High Cutoff (%)",
+                min_value=0.10,
+                max_value=20.0,
+                value=defaults["high"],
+                step=0.10,
+                key=f"{sector}_high",
+            )
+            sector_rules[sector] = {"low": low_val, "high": max(high_val, low_val + 0.05)}
+
+    st.divider()
+    only_high = st.toggle("Show only 🔴 HIGH regime movers", value=False)
     if st.button("Refresh Market Data"):
         st.cache_data.clear()
         st.rerun()
@@ -139,6 +170,7 @@ with st.sidebar:
         st.session_state.authenticated = False
         st.rerun()
 
+# --- Load & Classify Data ---
 all_rows = []
 for category, items in CATEGORIES.items():
     for name, ticker in items.items():
@@ -147,17 +179,82 @@ for category, items in CATEGORIES.items():
 universe_df = pd.DataFrame(all_rows)
 snapshot_df = load_market_snapshot(tuple(universe_df["Ticker"].unique()))
 df = universe_df.merge(snapshot_df, on="Ticker", how="left")
-df["Alert"] = df["Change %"].apply(
-    lambda x: "🚨 TRIGGERED" if pd.notna(x) and abs(float(x)) >= alert_threshold else "—"
+
+df["Abs Change %"] = df["Change %"].abs()
+df["Rule of Thumb"] = df["Category"].apply(
+    lambda c: f"<{sector_rules[c]['low']:.2f}% Low | >{sector_rules[c]['high']:.2f}% High"
+)
+df["Regime"] = df.apply(
+    lambda r: classify_regime(
+        r["Abs Change %"],
+        sector_rules[r["Category"]]["low"],
+        sector_rules[r["Category"]]["high"],
+    ),
+    axis=1,
 )
 
-triggered_df = df[df["Alert"] == "🚨 TRIGGERED"]
-st.metric("Triggered Alerts", len(triggered_df), delta=f"Threshold: ±{alert_threshold:.2f}%")
+# --- Top Macro Dashboard Parameter Bar ---
+st.title("Macro & Commodity Monitoring Engine")
 
-if not triggered_df.empty:
-    st.subheader("Triggered Move Alerts")
+sector_summary = []
+for sector in CATEGORIES.keys():
+    sub = df[df["Category"] == sector]
+    avg_abs = float(sub["Abs Change %"].mean()) if sub["Abs Change %"].notna().any() else 0.0
+    net_avg = float(sub["Change %"].mean()) if sub["Change %"].notna().any() else 0.0
+    reg = classify_regime(avg_abs, sector_rules[sector]["low"], sector_rules[sector]["high"])
+    sector_summary.append(
+        {
+            "Sector": sector,
+            "Avg |Move| %": round(avg_abs, 2),
+            "Net Bias %": round(net_avg, 2),
+            "Regime": reg,
+            "Rule": f"Low < {sector_rules[sector]['low']:.2f}% | Neutral {sector_rules[sector]['low']:.2f}–{sector_rules[sector]['high']:.2f}% | High > {sector_rules[sector]['high']:.2f}%",
+        }
+    )
+
+summary_df = pd.DataFrame(sector_summary)
+high_sectors = summary_df[summary_df["Regime"] == "🔴 HIGH"]["Sector"].tolist()
+low_sectors = summary_df[summary_df["Regime"] == "🟢 LOW"]["Sector"].tolist()
+
+if len(high_sectors) >= 2:
+    overall_macro = "🔴 HIGH VOLATILITY"
+elif len(high_sectors) == 1 or len(low_sectors) < 3:
+    overall_macro = "🟡 NEUTRAL / MIXED"
+else:
+    overall_macro = "🟢 LOW / CALM"
+
+overall_avg_move = float(df["Abs Change %"].mean()) if df["Abs Change %"].notna().any() else 0.0
+high_asset_count = int((df["Regime"] == "🔴 HIGH").sum())
+top_sector_row = summary_df.sort_values("Avg |Move| %", ascending=False).iloc[0]
+
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Overall Macro Regime", overall_macro)
+m2.metric("Cross-Asset Avg |Move|", f"{overall_avg_move:.2f}%")
+m3.metric(
+    "Most Active Sector",
+    top_sector_row["Sector"],
+    delta=f"{top_sector_row['Avg |Move| %']:.2f}% avg move",
+)
+m4.metric("High-Regime Assets", f"{high_asset_count} / {len(df)}")
+
+st.subheader("Sector Movement & Regime Rule of Thumb")
+c1, c2, c3, c4 = st.columns(4)
+for col, row in zip([c1, c2, c3, c4], sector_summary):
+    with col:
+        st.container(border=True).markdown(
+            f"**{row['Sector']}** — {row['Regime']}\n\n"
+            f"Avg |Move|: **{row['Avg |Move| %']:.2f}%** (Net: `{row['Net Bias %']:+.2f}%`)\n\n"
+            f"Rule: `{row['Rule']}`"
+        )
+
+st.divider()
+
+# --- High-Regime Movers & Sector Tabs ---
+high_df = df[df["Regime"] == "🔴 HIGH"]
+if not high_df.empty:
+    st.subheader("High-Regime Movers (Exceeding Sector Rule of Thumb)")
     st.dataframe(
-        triggered_df[["Category", "Asset", "Ticker", "Last", "Change", "Change %", "Alert"]],
+        high_df[["Category", "Asset", "Ticker", "Last", "Change", "Change %", "Regime", "Rule of Thumb"]],
         use_container_width=True,
         hide_index=True,
     )
@@ -167,10 +264,10 @@ tabs = st.tabs(["All Markets", "Energy", "Metals", "Agriculture", "Currencies"])
 for tab, label in zip(tabs, ["All Markets", "Energy", "Metals", "Agriculture", "Currencies"]):
     with tab:
         view_df = df if label == "All Markets" else df[df["Category"] == label]
-        if only_alerts:
-            view_df = view_df[view_df["Alert"] == "🚨 TRIGGERED"]
+        if only_high:
+            view_df = view_df[view_df["Regime"] == "🔴 HIGH"]
         st.dataframe(
-            view_df[["Category", "Asset", "Ticker", "Last", "Prev Close", "Change", "Change %", "Alert"]],
+            view_df[["Category", "Asset", "Ticker", "Last", "Prev Close", "Change", "Change %", "Regime", "Rule of Thumb"]],
             use_container_width=True,
             hide_index=True,
         )
